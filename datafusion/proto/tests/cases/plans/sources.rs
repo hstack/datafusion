@@ -219,6 +219,63 @@ fn roundtrip_parquet_exec_attaches_cached_reader_factory_after_roundtrip() -> Re
 }
 
 #[test]
+fn roundtrip_parquet_exec_preserves_metadata_size_hint() -> Result<()> {
+    let ctx = SessionContext::new();
+    let codec = DefaultPhysicalExtensionCodec {};
+    let converter = DefaultPhysicalProtoConverter {};
+    let schema = Arc::new(Schema::empty());
+
+    let mut none_opts = TableParquetOptions::default();
+    none_opts.global.metadata_size_hint = None;
+
+    let cases = [
+        (ParquetSource::new(Arc::clone(&schema)), None),
+        (
+            ParquetSource::new(Arc::clone(&schema)).with_metadata_size_hint(8192),
+            Some(8192),
+        ),
+        (
+            ParquetSource::new(Arc::clone(&schema))
+                .with_table_parquet_options(TableParquetOptions::default()),
+            TableParquetOptions::default().global.metadata_size_hint,
+        ),
+        (
+            ParquetSource::new(Arc::clone(&schema)).with_table_parquet_options(none_opts),
+            None,
+        ),
+    ];
+
+    for (source, expected) in cases {
+        let plan: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(
+            FileScanConfigBuilder::new(
+                ObjectStoreUrl::local_filesystem(),
+                Arc::new(source),
+            )
+            .build(),
+        );
+
+        let decoded = roundtrip_test_and_return(plan, &ctx, &codec, &converter)?;
+
+        // Re-encode the decoded plan to inspect `ParquetSource::metadata_size_hint`
+        // (which is `pub(crate)` and copied into `parquet_options` by `try_to_proto`)
+        // so we refrain from adding a new public accessor on `ParquetSource`.
+        let reencoded = PhysicalPlanNode::try_from_physical_plan(decoded, &codec)?;
+        let Some(
+            datafusion_proto::protobuf::physical_plan_node::PhysicalPlanType::ParquetScan(
+                scan,
+            ),
+        ) = reencoded.physical_plan_type
+        else {
+            return internal_err!("Expected ParquetScan node");
+        };
+        let opts = TableParquetOptions::try_from(scan.parquet_options.as_ref().unwrap())?;
+        assert_eq!(opts.global.metadata_size_hint, expected);
+    }
+
+    Ok(())
+}
+
+#[test]
 fn roundtrip_arrow_scan() -> Result<()> {
     let file_schema =
         Arc::new(Schema::new(vec![Field::new("col", DataType::Utf8, false)]));
