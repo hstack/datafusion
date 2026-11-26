@@ -352,6 +352,7 @@ impl ParquetSource {
         mut self,
         table_parquet_options: TableParquetOptions,
     ) -> Self {
+        self.metadata_size_hint = table_parquet_options.global.metadata_size_hint;
         self.table_parquet_options = table_parquet_options;
         self
     }
@@ -1115,10 +1116,13 @@ impl FileSource for ParquetSource {
             .map(|index| *index as u64)
             .collect();
 
+        let mut parquet_options = self.table_parquet_options.clone();
+        parquet_options.global.metadata_size_hint = self.metadata_size_hint;
+
         let node = protobuf::ParquetScanExecNode {
             base_conf: Some(base.try_to_proto(ctx)?),
             predicate,
-            parquet_options: Some(self.table_parquet_options().try_into()?),
+            parquet_options: Some((&parquet_options).try_into()?),
             projection_hints: Some(projection_hints),
             projection_hints_indices,
         };
