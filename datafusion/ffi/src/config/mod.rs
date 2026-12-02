@@ -42,14 +42,22 @@ pub struct FFI_ConfigOptions {
 impl From<&ConfigOptions> for FFI_ConfigOptions {
     fn from(options: &ConfigOptions) -> Self {
         let base_options: SVec<(SString, SString)> = options
-            .entries()
+            .built_in_entries()
             .into_iter()
             .filter_map(|entry| entry.value.map(|value| (entry.key, value)))
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
 
-        let mut extensions = FFI_ExtensionOptions::default();
+        // Previously imported extensions already carry their original namespaces.
+        let mut extensions = options
+            .extensions
+            .get::<FFI_ExtensionOptions>()
+            .cloned()
+            .unwrap_or_default();
         for (extension_name, extension) in options.extensions.iter() {
+            if extension_name == FFI_ExtensionOptions::PREFIX {
+                continue;
+            }
             for entry in extension.entries().iter() {
                 if let Some(value) = entry.value.as_ref() {
                     extensions
@@ -162,6 +170,44 @@ impl TryFrom<FFI_TableOptions> for TableOptions {
 
         for kv_tuple in ffi_options.base_options.iter() {
             options.set(kv_tuple.0.as_str(), kv_tuple.1.as_str())?;
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use datafusion_common::extensions_options;
+
+            extensions_options! {
+                /// A downstream application extension.
+                pub struct ApplicationOptions {
+                    /// An option whose value differs from the default.
+                    pub enabled: bool, default = false
+                }
+            }
+
+            impl ConfigExtension for ApplicationOptions {
+                const PREFIX: &'static str = "application";
+            }
+
+            #[test]
+            fn config_options_round_trip_preserves_extension_namespace() -> Result<()> {
+                let mut config = ConfigOptions::default();
+                config.set("datafusion.execution.batch_size", "123")?;
+                config
+                    .extensions
+                    .insert(ApplicationOptions { enabled: true });
+
+                for _ in 0..2 {
+                    config = FFI_ConfigOptions::from(&config).try_into()?;
+                    assert_eq!(config.execution.batch_size, 123);
+                    assert!(
+                        config
+                            .local_or_ffi_extension::<ApplicationOptions>()
+                            .is_some_and(|options| options.enabled)
+                    );
+                }
+                Ok(())
+            }
         }
 
         Ok(options)

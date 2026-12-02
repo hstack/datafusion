@@ -2139,6 +2139,13 @@ impl ConfigOptions {
 
     /// Returns the [`ConfigEntry`] stored within this [`ConfigOptions`]
     pub fn entries(&self) -> Vec<ConfigEntry> {
+        let mut entries = self.built_in_entries();
+        entries.extend(self.extensions.0.values().flat_map(|e| e.0.entries()));
+        entries
+    }
+
+    /// Returns only the built-in options, without entries from extensions.
+    pub fn built_in_entries(&self) -> Vec<ConfigEntry> {
         struct Visitor(Vec<ConfigEntry>);
 
         impl Visit for Visitor {
@@ -2166,8 +2173,6 @@ impl ConfigOptions {
 
         let mut v = Visitor(vec![]);
         self.visit(&mut v, "datafusion", "");
-
-        v.0.extend(self.extensions.0.values().flat_map(|e| e.0.entries()));
         v.0
     }
 
