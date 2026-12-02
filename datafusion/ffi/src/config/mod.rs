@@ -172,44 +172,44 @@ impl TryFrom<FFI_TableOptions> for TableOptions {
             options.set(kv_tuple.0.as_str(), kv_tuple.1.as_str())?;
         }
 
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-            use datafusion_common::extensions_options;
+        Ok(options)
+    }
+}
 
-            extensions_options! {
-                /// A downstream application extension.
-                pub struct ApplicationOptions {
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion_common::extensions_options;
+
+    extensions_options! {
+        /// A downstream application extension.
+        pub struct ApplicationOptions {
                     /// An option whose value differs from the default.
                     pub enabled: bool, default = false
-                }
-            }
+        }
+    }
 
-            impl ConfigExtension for ApplicationOptions {
-                const PREFIX: &'static str = "application";
-            }
+    impl ConfigExtension for ApplicationOptions {
+        const PREFIX: &'static str = "application";
+    }
 
-            #[test]
-            fn config_options_round_trip_preserves_extension_namespace() -> Result<()> {
-                let mut config = ConfigOptions::default();
-                config.set("datafusion.execution.batch_size", "123")?;
-                config
+    #[test]
+    fn config_options_round_trip_preserves_extension_namespace() -> Result<()> {
+        let mut config = ConfigOptions::default();
+        config.set("datafusion.execution.batch_size", "123")?;
+        config
                     .extensions
                     .insert(ApplicationOptions { enabled: true });
 
-                for _ in 0..2 {
+        for _ in 0..2 {
                     config = FFI_ConfigOptions::from(&config).try_into()?;
-                    assert_eq!(config.execution.batch_size, 123);
+                    assert_eq!(config.execution.batch_size.get(), 123);
                     assert!(
                         config
                             .local_or_ffi_extension::<ApplicationOptions>()
                             .is_some_and(|options| options.enabled)
                     );
-                }
-                Ok(())
-            }
         }
-
-        Ok(options)
+        Ok(())
     }
 }
