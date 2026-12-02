@@ -685,6 +685,16 @@ impl SessionState {
         &self.query_planner
     }
 
+    /// Replace the physical query planner without rebuilding the session state.
+    pub fn set_query_planner(&mut self, planner: Arc<dyn QueryPlanner + Send + Sync>) {
+        self.query_planner = planner;
+    }
+
+    /// Returns whether this session uses DataFusion's default physical query planner.
+    pub fn uses_default_query_planner(&self) -> bool {
+        (self.query_planner.as_ref() as &dyn Any).is::<DefaultQueryPlanner>()
+    }
+
     /// Optimizes the logical plan by applying optimizer rules.
     pub fn optimize(&self, plan: &LogicalPlan) -> datafusion_common::Result<LogicalPlan> {
         if let LogicalPlan::Explain(e) = plan {
@@ -867,6 +877,14 @@ impl SessionState {
     /// Return the physical optimizers
     pub fn physical_optimizers(&self) -> &[Arc<dyn PhysicalOptimizerRule + Send + Sync>] {
         &self.physical_optimizers.rules
+    }
+
+    /// Append a physical optimizer rule without replacing the existing rules or session state.
+    pub fn add_physical_optimizer_rule(
+        &mut self,
+        rule: Arc<dyn PhysicalOptimizerRule + Send + Sync>,
+    ) {
+        self.physical_optimizers.rules.push(rule);
     }
 
     /// return the configuration options

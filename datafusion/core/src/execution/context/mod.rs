@@ -613,7 +613,10 @@ impl SessionContext {
     }
 
     /// Creates a [`DataFrame`] from SQL query text, first validating
-    /// that the queries are allowed by `options`
+    /// that the queries are allowed by `options`.
+    ///
+    /// If the session has a [`SqlStatementPlannerExtension`], its planner
+    /// produces the logical plan that `options` verifies before execution.
     ///
     /// # Example: Preventing Creating a Table with SQL
     ///
@@ -644,7 +647,16 @@ impl SessionContext {
         sql: &str,
         options: SQLOptions,
     ) -> Result<DataFrame> {
-        let plan = self.state().create_logical_plan(sql).await?;
+        let plan = {
+            let state = self.state();
+            match state
+                .config()
+                .get_extension::<SqlStatementPlannerExtension>()
+            {
+                Some(planner) => planner.0.plan(state, sql).await?,
+                None => state.create_logical_plan(sql).await?,
+            }
+        };
         options.verify_plan(&plan)?;
 
         self.execute_logical_plan(plan).await
@@ -2273,6 +2285,20 @@ impl SerializerRegistry for EmptySerializerRegistry {
     }
 }
 
+/// Plans SQL for [`SessionContext::sql`] and [`SessionContext::sql_with_options`].
+#[cfg(feature = "sql")]
+#[async_trait]
+pub trait SqlStatementPlanner: Send + Sync {
+    /// Plans `sql` using a snapshot of the calling session's state. To use the
+    /// stock SQL planner, call [`SessionState::create_logical_plan`] on `state`.
+    async fn plan(&self, state: SessionState, sql: &str) -> Result<LogicalPlan>;
+}
+
+/// Install with [`SessionConfig::with_extension`] to use a custom SQL planner
+/// for that session.
+#[cfg(feature = "sql")]
+pub struct SqlStatementPlannerExtension(pub Arc<dyn SqlStatementPlanner>);
+
 /// Describes which SQL statements can be run.
 ///
 /// See [`SessionContext::sql_with_options`] for more details.
@@ -2572,6 +2598,54 @@ mod tests {
         Ok(())
     }
 
+    struct PrefixedSqlPlanner;
+
+    #[async_trait]
+    impl SqlStatementPlanner for PrefixedSqlPlanner {
+        async fn plan(&self, state: SessionState, sql: &str) -> Result<LogicalPlan> {
+            let sql = sql.strip_prefix("CUSTOM ").unwrap_or(sql);
+            state.create_logical_plan(sql).await
+        }
+    }
+
+    fn custom_sql_context(config: SessionConfig) -> SessionContext {
+        let planner = SqlStatementPlannerExtension(Arc::new(PrefixedSqlPlanner));
+        SessionContext::new_with_config(config.with_extension(Arc::new(planner)))
+    }
+
+    #[tokio::test]
+    async fn sql_statement_planner_is_session_local() -> Result<()> {
+        let config =
+            SessionConfig::new().set_str("datafusion.sql_parser.dialect", "mssql");
+        let custom = custom_sql_context(config.clone());
+        let stock = SessionContext::new_with_config(config);
+        assert!(custom.state().uses_default_query_planner());
+
+        let sql = "SELECT 1 AS [n]";
+        let prefixed = format!("CUSTOM {sql}");
+        let actual = custom.sql(&prefixed).await?.collect().await?;
+        assert!(stock.sql(&prefixed).await.is_err());
+        assert_eq!(actual, stock.sql(sql).await?.collect().await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sql_statement_planner_respects_ddl_options() -> Result<()> {
+        let ctx = custom_sql_context(SessionConfig::new());
+        let sql = "CUSTOM CREATE TABLE planned (n INT)";
+        let options = SQLOptions::new().with_allow_ddl(false);
+        let err = ctx.sql_with_options(sql, options).await.unwrap_err();
+        assert_eq!(
+            err.strip_backtrace(),
+            "Error during planning: DDL not supported: CreateMemoryTable"
+        );
+        assert!(!ctx.table_exist("planned")?);
+
+        ctx.sql(sql).await?;
+        assert!(ctx.table_exist("planned")?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn custom_query_planner() -> Result<()> {
         let runtime = Arc::new(RuntimeEnv::default());
@@ -2581,6 +2655,7 @@ mod tests {
             .with_default_features()
             .with_query_planner(Arc::new(MyQueryPlanner {}))
             .build();
+        assert!(!session_state.uses_default_query_planner());
         let ctx = SessionContext::new_with_state(session_state);
 
         let df = ctx.sql("SELECT 1").await?;
